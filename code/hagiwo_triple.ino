@@ -159,14 +159,25 @@ void setup() {
 }
 
 void read_inputs(){
-  freq_val = mozziAnalogRead(FREQ_PIN);
-  v_oct_val = mozziAnalogRead(V_OCT_PIN);
-  p1_pot_val = mozziAnalogRead(P1_POT_PIN);
-  p1_cv_val = mozziAnalogRead(P1_CV_PIN);
-  p2_pot_val = mozziAnalogRead(P2_POT_PIN);
-  p2_cv_val = mozziAnalogRead(P2_CV_PIN);
-  gain_val = constrain(mozziAnalogRead(GAIN_CV_PIN)/2, 0 , 255);
-  read_mode_cv();
+  // mozziAnalogRead() is a *queued* read: each call pushes the channel onto a LIFO stack of
+  // NUM_ANALOG_INPUTS entries and returns the previously converted value. This sketch queues
+  // all eight channels every control cycle, which leaves the stack no headroom, and in practice
+  // the last one queued -- the mode CV -- never got converted. Alternating two groups of four
+  // keeps every reading fresh at half the control rate (about 64 Hz), still far faster than any
+  // of these inputs can be moved.
+  static uint8_t input_group = 0;
+  input_group ^= 1;
+  if (input_group == 0) {
+    freq_val    = mozziAnalogRead(FREQ_PIN);
+    v_oct_val   = mozziAnalogRead(V_OCT_PIN);
+    p1_pot_val  = mozziAnalogRead(P1_POT_PIN);
+    p1_cv_val   = mozziAnalogRead(P1_CV_PIN);
+  } else {
+    p2_pot_val  = mozziAnalogRead(P2_POT_PIN);
+    p2_cv_val   = mozziAnalogRead(P2_CV_PIN);
+    gain_val = constrain(mozziAnalogRead(GAIN_CV_PIN)/2, 0 , 255);
+    read_mode_cv();
+  }
 }
 
 void FM_setFreqs(Q16n16 freq){
