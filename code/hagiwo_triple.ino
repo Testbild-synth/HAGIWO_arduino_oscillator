@@ -24,6 +24,14 @@
 #define GAIN_CV_PIN A6
 #define MODE_CV_PIN A2
 
+// --- mode CV: filtered, hysteretic, 0-5V split into three bands -------------
+#define MODE_CV_DEADBAND 60 // ADC counts (~0.29 V): below this = no jack / noise floor -> no shift
+#define MODE_CV_HYST     25 // ADC counts (~0.12 V): dead zone around each band boundary
+#define MODE_CV_DEBUG    0  // 1 = print the raw + filtered mode CV on the serial port
+#define MODE_CV_ABSOLUTE 0  // 0 = the CV adds to the toggle switch, 1 = the CV selects the mode outright
+#define MODE_CV_NONE     255 // reading below the dead band: nothing patched. 255 % 3 == 0, so in the
+                             // additive mode this is a no-op and the switch decides, which is what we want.
+
 Oscil<SIN2048_NUM_CELLS, AUDIO_RATE> osc1(SIN2048_DATA);
 Oscil<SIN2048_NUM_CELLS, AUDIO_RATE> osc2(SIN2048_DATA);
 Oscil<SIN2048_NUM_CELLS, AUDIO_RATE> osc3(SIN2048_DATA);
@@ -42,6 +50,7 @@ uint16_t p2_cv_val = 0;
 int gain_val = 0;
 uint8_t mode = 0;
 uint8_t mode_val = 0;
+uint16_t mode_cv_filt = 0;
 
 ///additive variables
 int ADD_freq1 = 110;//base freq of OSC1
@@ -127,6 +136,9 @@ const static byte ADD_harm_table[8][256]PROGMEM = {
 };
 
 void setup() {
+#if MODE_CV_DEBUG
+ Serial.begin(115200);
+#endif
  startMozzi(CONTROL_RATE);
  pinMode(LED_1_PIN, OUTPUT);
  pinMode(LED_2_PIN, OUTPUT);
@@ -154,7 +166,7 @@ void read_inputs(){
   p2_pot_val = mozziAnalogRead(P2_POT_PIN);
   p2_cv_val = mozziAnalogRead(P2_CV_PIN);
   gain_val = constrain(mozziAnalogRead(GAIN_CV_PIN)/2, 0 , 255);
-  mode_val = mozziAnalogRead(MODE_CV_PIN)/100;
+  read_mode_cv();
 }
 
 void FM_setFreqs(Q16n16 freq){
@@ -183,6 +195,30 @@ void ADD_setFreqs(){
  osc8.setFreq(ADD_freqv1 * (pgm_read_byte(&(ADD_harm_table[6][ADD_harm_knob])))); 
 }
 
+// mode CV offset, 0..2. Low-passed so ADC noise or a floating, unpatched jack
+// cannot step the mode at control rate, and hysteretic so a CV resting on a band
+// boundary cannot flicker between two engines.
+void read_mode_cv(){
+  uint16_t raw = mozziAnalogRead(MODE_CV_PIN);
+  mode_cv_filt = mode_cv_filt + (((int)raw - (int)mode_cv_filt) / 4);
+  uint16_t v = mode_cv_filt;
+  uint8_t target;
+  if (v < MODE_CV_DEADBAND)          target = MODE_CV_NONE;   // no jack: leave the choice to the switch
+  else if (v < 341 - MODE_CV_HYST)   target = 0;
+  else if (v < 341 + MODE_CV_HYST)   target = mode_val;
+  else if (v < 682 - MODE_CV_HYST)   target = 1;
+  else if (v < 682 + MODE_CV_HYST)   target = mode_val;
+  else                               target = 2;
+  mode_val = target;
+#if MODE_CV_DEBUG
+  Serial.print(raw);
+  Serial.print(' ');
+  Serial.print(mode_cv_filt);
+  Serial.print(' ');
+  Serial.println(mode_val);   // raw ADC, filtered, resulting mode offset
+#endif
+}
+
 // mode 0: FM mode 1: chord, mode 2: add
 void check_modes(){
   if(digitalRead(SW_PIN_1)){
@@ -196,7 +232,12 @@ void check_modes(){
   else{
     mode = 0;
   }
-  mode = (mode + mode_val)%3;
+#if MODE_CV_ABSOLUTE
+  // the CV picks the engine outright; with no CV patched the toggle switch still decides
+  mode = (mode_val == MODE_CV_NONE) ? mode : mode_val;
+#else
+  mode = (mode + mode_val)%3;   // the CV offsets the toggle switch position (MODE_CV_NONE == +0)
+#endif
 
   if(mode==2){
       digitalWrite(LED_1_PIN,HIGH);
